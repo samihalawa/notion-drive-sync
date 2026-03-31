@@ -1,294 +1,178 @@
-# Notion Workers [alpha]
+# notion-drive-sync
 
-A worker is a small Node/TypeScript program hosted by Notion that you can use
-to build tool calls for Notion custom agents.
+A [Notion Worker](https://developers.notion.com/docs/workers) that syncs Google Drive with Notion — automatically, continuously, with full document content.
 
-> [!WARNING]
->
-> This is an **extreme pre-release alpha** of Notion Workers. You probably
-> shouldn't use it for anything serious just yet. Also, it'll only be helpful
-> if you have access to Notion Custom Agents (and a workspace admin [opts in](https://www.notion.so/?target=ai)). We are still making breaking
-> changes to Notion Workers CLI, templates, and more. We aim to minimize
-> friction, but expect things to go wrong.
+## What it does
 
-## Quick Start
+| Capability | Direction | Trigger |
+|---|---|---|
+| `driveSync` | Drive → Notion | Automatic, every hour |
+| `exportPageToDrive` | Notion → Drive | On-demand (AI agent or CLI) |
+| `searchDrive` | Search Drive files | On-demand |
+| `readDriveFile` | Read any Drive file | On-demand |
+| `uploadToDrive` | Upload content to Drive | On-demand |
 
-Install the `ntn` CLI:
+**Drive → Notion sync** creates a Notion database where each row is a Drive file with:
+- Full text content in the page body (Google Docs, Sheets as CSV, text files, chat exports)
+- Metadata: name, link, type, modified date, owner, size, source folder
+- Automatic file type classification and emoji icons
+- Recursive subfolder scanning
+- Runs every hour with no manual intervention
 
-```shell
-npm i -g ntn
+**Notion → Drive export** lets you push any Notion page to Drive as a markdown file via the Notion AI agent ("export this page to Drive") or the CLI.
+
+## Prerequisites
+
+- Node.js >= 22
+- A Notion workspace with [Custom Agents enabled](https://www.notion.so/?target=ai)
+- A Google Cloud project with the Drive API enabled
+- OAuth 2.0 credentials (Web application type)
+
+## Setup
+
+### 1. Clone and install
+
+```bash
+git clone https://github.com/samihalawa/notion-drive-sync.git
+cd notion-drive-sync
+npm install
 ```
 
-Scaffold a new worker:
+### 2. Create Google OAuth credentials
 
-```shell
-ntn workers new
-# Follow the prompts to scaffold your worker
-cd my-worker
-```
+1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+2. Enable the **Google Drive API**
+3. Create an **OAuth 2.0 Client ID** (Web application type)
+4. Add `https://www.notion.so/workers/oauth/callback` as an authorized redirect URI
+5. Copy the Client ID and Client Secret
 
-You'll find a `Hello, world` example in `src/index.ts`:
+### 3. Configure and deploy
 
-```ts
-import { Worker } from "@notionhq/workers";
-import { j } from "@notionhq/workers/schema-builder";
-
-const worker = new Worker();
-export default worker;
-
-worker.tool("sayHello", {
-	title: "Say Hello",
-	description: "Returns a friendly greeting for the given name.",
-	schema: j.object({
-		name: j.string().describe("The name to greet."),
-	}),
-	execute: ({ name }) => `Hello, ${name}!`,
-});
-```
-
-Deploy your worker:
-
-```shell
-ntn workers deploy
-```
-
-In Notion, add the tool call to your agent:
-
-![Adding a custom tool to your Notion agent](docs/custom-tool.png)
-
-## Authentication & Secrets
-
-If your worker needs to access third-party systems, use secrets for API keys and OAuth for user authorization flows.
-
-### Secrets
-
-Store API keys and credentials with the `secrets` command:
-
-```shell
-ntn workers env set TWILIO_AUTH_TOKEN=your-token-here
-ntn workers env set OPENWEATHER_API_KEY=abc123
-```
-
-For local development, pull the secrets to a `.env` file:
-
-```shell
-ntn workers env pull
-```
-
-Access them in your code via `process.env`:
-
-```ts
-const apiKey = process.env.OPENWEATHER_API_KEY;
-```
-
-### OAuth
-
-For services requiring user authorization (GitHub, Google, etc.), set up OAuth:
-
-```ts
-worker.oauth("githubAuth", {
-	name: "github-oauth",
-	authorizationEndpoint: "https://github.com/login/oauth/authorize",
-	tokenEndpoint: "https://github.com/login/oauth/access_token",
-	scope: "repo user",
-	clientId: process.env.GITHUB_CLIENT_ID ?? "",
-	clientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
-});
-```
-
-After deploying, get your redirect URL and add it to your OAuth provider's app settings:
-
-```shell
-ntn workers oauth show-redirect-url
-```
-
-Then start the OAuth flow:
-
-```shell
-ntn workers oauth start githubAuth
-```
-
-Use the token in your tools:
-
-```ts
-worker.tool("getGitHubRepos", {
-	title: "Get GitHub Repos",
-	description: "Fetch user's GitHub repositories",
-	schema: j.object({}),
-	execute: async () => {
-		const token = await githubAuth.accessToken();
-		const response = await fetch("https://api.github.com/user/repos", {
-			headers: { Authorization: `Bearer ${token}` },
-		});
-		return response.json();
-	},
-});
-```
-
-## What you can build
-
-<details open>
-<summary><strong>Give Agents a phone with Twilio</strong></summary>
-
-```ts
-worker.tool("sendSMS", {
-	title: "Send SMS",
-	description: "Send a text message to a phone number",
-	schema: j.object({
-		to: j.string().describe("Phone number in E.164 format"),
-		message: j.string().describe("Message to send"),
-	}),
-	execute: async ({ to, message }) => {
-		const response = await fetch(
-			`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`,
-			{
-				method: "POST",
-				headers: {
-					Authorization: `Basic ${Buffer.from(
-						`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`,
-					).toString("base64")}`,
-					"Content-Type": "application/x-www-form-urlencoded",
-				},
-				body: new URLSearchParams({
-					To: to,
-					From: process.env.TWILIO_PHONE_NUMBER ?? "",
-					Body: message,
-				}),
-			},
-		);
-
-		if (!response.ok) throw new Error(`Twilio API error: ${response.statusText}`);
-		return "Message sent successfully";
-	},
-});
-```
-
-</details>
-
-<details>
-<summary><strong>Post to Discord, WhatsApp, and Teams</strong></summary>
-
-```ts
-worker.tool("postToDiscord", {
-	title: "Post to Discord",
-	description: "Send a message to a Discord channel",
-	schema: j.object({
-		message: j.string().describe("Message to post"),
-	}),
-	execute: async ({ message }) => {
-		const response = await fetch(process.env.DISCORD_WEBHOOK_URL ?? "", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ content: message }),
-		});
-
-		if (!response.ok) throw new Error(`Discord API error: ${response.statusText}`);
-		return "Posted to Discord";
-	},
-});
-```
-
-</details>
-
-<details>
-<summary><strong>Turn a Notion Page into a Podcast with ElevenLabs</strong></summary>
-
-```ts
-worker.tool("createPodcast", {
-	title: "Create Podcast from Page",
-	description: "Convert page content to audio using ElevenLabs",
-	schema: j.object({
-		content: j.string().describe("Page content to convert"),
-		voiceId: j.string().describe("ElevenLabs voice ID"),
-	}),
-	execute: async ({ content, voiceId }) => {
-		const response = await fetch(
-			`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`,
-			{
-				method: "POST",
-				headers: {
-					"xi-api-key": process.env.ELEVENLABS_API_KEY ?? "",
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({ text: content, model_id: "eleven_monolingual_v1" }),
-			},
-		);
-
-		if (!response.ok) throw new Error(`ElevenLabs API error: ${response.statusText}`);
-		const audioBuffer = await response.arrayBuffer();
-		return `Generated ${audioBuffer.byteLength} bytes of audio`;
-	},
-});
-```
-
-</details>
-
-<details>
-<summary><strong>Get live stocks, weather, and traffic</strong></summary>
-
-```ts
-worker.tool("getWeather", {
-	title: "Get Weather",
-	description: "Get current weather for a location",
-	schema: j.object({
-		location: j.string().describe("City name or zip code"),
-	}),
-	execute: async ({ location }) => {
-		const response = await fetch(
-			`https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(location)}&appid=${process.env.OPENWEATHER_API_KEY}&units=metric`,
-		);
-
-		if (!response.ok) throw new Error(`Weather API error: ${response.statusText}`);
-
-		const data = await response.json();
-		return `${data.name}: ${data.main.temp}°C, ${data.weather[0].description}`;
-	},
-});
-```
-</details>
-
-## Helpful CLI commands
-
-```shell
-# Deploy your worker to Notion
-ntn workers deploy
-
-# Test a tool locally
-ntn workers exec <toolName>
-
-# Manage authentication
+```bash
+# Login to Notion
 ntn login
-ntn logout
 
-# Store API keys and secrets
-ntn workers env set API_KEY=your-secret
+# Set your Google credentials
+ntn workers env set GOOGLE_CLIENT_ID=your-client-id
+ntn workers env set GOOGLE_CLIENT_SECRET=your-client-secret
 
-# View execution logs
-ntn workers runs logs <runId>
+# Optional: specify Drive folders to sync (comma-separated folder IDs)
+# If omitted, syncs recent files across all of Drive
+ntn workers env set DRIVE_FOLDER_IDS=folder-id-1,folder-id-2
 
-# Start OAuth flow
-ntn workers oauth start <oauthName>
+# Deploy
+ntn workers deploy
 
-# Show OAuth redirect URL (set this in your provider's app settings)
-ntn workers oauth show-redirect-url
-
-# Display help for all commands
-ntn --help
+# Complete OAuth flow
+ntn workers oauth start googleDriveAuth
 ```
 
-## Local Development
+### 4. Verify
 
-```shell
-npm run check # type-check
-npm run build # emit dist/
+```bash
+# Check sync status
+ntn workers sync status
+
+# Test a tool
+ntn workers exec searchDrive -d '{"query": "meeting notes", "maxResults": 5}'
 ```
 
-Store secrets in `.env` for local development:
+## Configuration
 
-```shell
-ntn workers env pull
+All configuration is via environment variables — no code changes needed:
+
+| Variable | Required | Description |
+|---|---|---|
+| `GOOGLE_CLIENT_ID` | Yes | GCP OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Yes | GCP OAuth client secret |
+| `DRIVE_FOLDER_IDS` | No | Comma-separated folder IDs to sync. If empty, syncs all recent Drive files. |
+
+### Finding a Drive folder ID
+
+Open the folder in Google Drive. The URL looks like:
+```
+https://drive.google.com/drive/folders/1zSLWLEkoKolBlQ9xxmZn_8VFA_ECeWgV
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                        This is the folder ID
 ```
 
-## Have a question?
+## Usage
 
-Join the [Notion Dev Slack](https://join.slack.com/t/notiondevs/shared_invite/zt-3r1aq1t1s-hM2har7iqfOfHJRrH9PHww)!
+### Automatic sync (Drive → Notion)
+
+Once deployed, the `driveSync` runs every hour automatically. It creates a "Google Drive Sync" database in your Notion workspace. Each file appears as a row with its full content in the page body.
+
+### Export a Notion page to Drive
+
+Tell the Notion AI agent: *"Export this page to Google Drive"*
+
+Or via CLI:
+```bash
+ntn workers exec exportPageToDrive -d '{
+  "pageId": "your-page-id",
+  "folderId": "target-drive-folder-id",
+  "existingFileId": null
+}'
+```
+
+### Search Drive from Notion
+
+Tell the Notion AI agent: *"Search my Drive for meeting notes"*
+
+### Read a Drive file
+
+Tell the Notion AI agent: *"Read the content of Drive file [filename]"*
+
+## How it works
+
+```
+Google Drive                    Notion Workers                  Notion
+    |                               |                              |
+    |  ---- driveSync (hourly) ---> |  --- upsert pages ---------> |
+    |       list files              |      with full content        |
+    |       extract content         |      metadata + markdown      |
+    |                               |                              |
+    |  <-- exportPageToDrive ------ |  <--- read blocks ---------- |
+    |       upload .md file         |       from Notion page       |
+    |                               |                              |
+```
+
+## Capabilities
+
+### `driveSync` (sync)
+- **Schedule**: Every 1 hour
+- **Mode**: Replace (full refresh each cycle)
+- **Content**: Extracts text from Google Docs, Sheets (CSV), Slides, plain text, markdown, JSON, code files
+- **Media**: Links back to Drive for images, videos, audio, archives
+- **Limits**: Files > 5MB are linked, not extracted. Content truncated at 80K chars.
+
+### `exportPageToDrive` (tool)
+- Reads all blocks from a Notion page
+- Converts to markdown (headings, lists, todos, code, quotes, callouts, dividers)
+- Uploads as `.md` file to Drive
+- Can create new or update existing files
+
+### `searchDrive` (tool)
+- Full-text search across all Drive files
+- Returns name, type, link, modified date
+
+### `readDriveFile` (tool)
+- Reads any Drive file's text content
+- Exports Google Workspace files as plain text
+- Truncates at 50K chars
+
+### `uploadToDrive` (tool)
+- Upload any text content as a file to Drive
+- Supports create and update operations
+
+## Development
+
+```bash
+npm run check    # Type-check
+npm run build    # Compile
+ntn workers deploy  # Deploy to Notion
+```
+
+## License
+
+MIT
